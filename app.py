@@ -8,6 +8,7 @@ import pandas as pd
 import networkx as nx
 import plotly.express as px
 import plotly.graph_objects as go
+import json
 import streamlit as st
 
 st.set_page_config(page_title="Red de co-inversión VC · Grupo 6", page_icon="🕸️", layout="wide")
@@ -262,6 +263,114 @@ with st.sidebar:
                 "- **Rol** = k-means sobre el perfil de centralidad (cómo se conecta)\n"
                 "- **Naranjo** = puente entre comunidades")
     st.caption("Todos los números vienen del notebook Examen_Grupo_6.ipynb (semilla 2026).")
+
+# =====================================================================
+# Analista IA (Gemini): explica las recomendaciones de la red, no recomienda
+# =====================================================================
+from analista import Analista, verificar_honestidad
+
+
+def llave_gemini():
+    try:
+        return st.secrets.get("GEMINI_API_KEY")
+    except Exception:
+        return None
+
+
+@st.cache_resource
+def crear_analista(llave):
+    return Analista(llave)
+
+
+@st.cache_data
+def puentes_red():
+    r = nodos[["Degree", "Betweenness"]].rank(ascending=False)
+    cand = nodos.nlargest(50, "Betweenness").index
+    sube = (r.loc[cand, "Degree"] - r.loc[cand, "Betweenness"]).sort_values(ascending=False).head(10)
+    return [{"inversionista": nombre_de[n], "pais": nodos.at[n, "Pais"], "coinversores": int(nodos.at[n, "Grado"]),
+             "ranking_betweenness": int(rank.loc[n, "Betweenness"])} for n in sube.index]
+
+
+def contexto_analista(S, tabla, metodo_txt, estrategia_txt, frio):
+    recomendados = [{"posicion": int(i), "inversionista": f["Inversionista"], "pais": f["País"], "rol": f["Rol"],
+                     "comunidad_destino": f["Comunidad de destino"], "tipo_vinculo": f["Tipo de vínculo"],
+                     "puntaje": None if pd.isna(f["Puntaje"]) else round(float(f["Puntaje"]), 4),
+                     "motivo": f["Motivo"], "fuente": f["Fuente"]} for i, f in tabla.iterrows()]
+    caminos = []
+    for destino in ["500 Startups", "SV Angel"]:
+        dest = next((n for n in nodos.index if nombre_de[n] == destino), None)
+        if dest is None:
+            continue
+        mejor = min((nx.shortest_path(G, s, dest) for s in S if s in G and nx.has_path(G, s, dest)), key=len, default=None)
+        if mejor:
+            caminos.append({"destino": destino, "saltos": len(mejor) - 1,
+                            "camino": [{"inversionista": nombre_de[n], "rol": nodos.at[n, "Rol"]} for n in mejor]})
+    actuales = [{"inversionista": nombre_de[s], "pais": nodos.at[s, "Pais"], "rol": nodos.at[s, "Rol"],
+                 "comunidad": ETQ_COM[nodos.at[s, "Comunidad"]], "coinversores": int(nodos.at[s, "Grado"])} for s in S]
+    ctx = {
+        "inversionistas_actuales_de_la_startup": actuales,
+        "metodo_de_recomendacion": metodo_txt, "estrategia": estrategia_txt,
+        "recomendados": recomendados,
+        "caminos_mas_cortos_a_hubs": caminos,
+        "principales_puentes_de_la_red": puentes_red(),
+        "evidencia": {
+            "hitrate_top10": {"adamic_adar": "28,0%", "dentro_de_la_comunidad": "24,9%", "puente": "10,8%", "populares": "7,8%"},
+            "socios_en_comun": "Con 6 a 10 socios en común, el 4,6% de los pares terminó coinvirtiendo, 35 veces más que con 1 socio (0,13%).",
+            "what_if": "Si sale el 10% de inversionistas con más betweenness, solo el 44% de los no estadounidenses sigue conectado al núcleo (70% si salen los de mayor degree).",
+        },
+        "notas": {"arranque_en_frio": bool(frio), "uso_respaldo_populares": bool((tabla["Fuente"].astype(str).str.contains("respaldo")).any()),
+                  "datos": "Crunchbase 2015; describe la red de ese momento."},
+    }
+    ctx["nombres_permitidos"] = sorted({a["inversionista"] for a in actuales} | {r["inversionista"] for r in recomendados}
+                                       | {p["inversionista"] for c in caminos for p in c["camino"]}
+                                       | {p["inversionista"] for p in ctx["principales_puentes_de_la_red"]})
+    return json.loads(json.dumps(ctx, default=str))
+
+
+def mostrar_respuesta(res, ctx):
+    st.markdown(res["texto"])
+    hon = verificar_honestidad(res["texto"], ctx, list(nombre_de.values()))
+    if hon["ok"]:
+        st.caption(f":material/verified: Verificación de honestidad: solo nombra inversionistas del contexto y las posiciones calzan · "
+                   f"{res['modelo']} · {res['latencia_s']} s · {res['tokens_entrada']} + {res['tokens_salida']} tokens")
+    else:
+        detalle = ", ".join(hon["fuera_de_contexto"] + hon["mal_numerados"])
+        st.warning(f"Verificación de honestidad: revisar menciones ({detalle}). La lista válida es la tabla de arriba.", icon=":material/report:")
+
+
+def analista_ui(S, tabla, metodo_txt, estrategia_txt, frio, clave):
+    st.markdown(f"<div class='tarjeta azul'>{icono('psychology')} <b>Analista IA</b> · Gemini traduce la tabla en un plan de acercamiento. "
+                "La red recomienda; el analista solo explica, con los datos de arriba.</div>", unsafe_allow_html=True)
+    llave = llave_gemini()
+    if not llave:
+        st.info("El analista IA se activa al configurar GEMINI_API_KEY en los Secrets de Streamlit. El resto del dashboard funciona igual.",
+                icon=":material/key:")
+        return
+    ctx = contexto_analista(S, tabla, metodo_txt, estrategia_txt, frio)
+    firma = clave + "|" + "|".join(sorted(S)) + "|" + metodo_txt + "|" + estrategia_txt
+    estado = st.session_state.setdefault("analista", {})
+    if st.button(":material/auto_awesome: Pedir plan de acercamiento", key="btn_" + clave):
+        with st.spinner("El analista está leyendo la red..."):
+            try:
+                estado[firma] = {"plan": crear_analista(llave).plan(ctx), "preguntas": []}
+            except Exception as e:
+                st.error(f"El analista no pudo responder ahora ({str(e)[:120]}). Las recomendaciones de la tabla siguen siendo válidas.")
+    if firma in estado:
+        mostrar_respuesta(estado[firma]["plan"], ctx)
+        for p, r in estado[firma]["preguntas"]:
+            st.markdown(f"**Tú:** {p}")
+            mostrar_respuesta(r, ctx)
+        q1, q2 = st.columns([4, 1])
+        pregunta = q1.text_input("Pregúntale al analista sobre esta recomendación", key="q_" + clave,
+                                 placeholder="Ej.: ¿por qué conviene Wayra antes que 500 Startups?")
+        if q2.button("Preguntar", key="bq_" + clave) and pregunta.strip():
+            with st.spinner("Pensando..."):
+                try:
+                    estado[firma]["preguntas"].append((pregunta, crear_analista(llave).responder(pregunta, ctx)))
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"El analista no pudo responder ahora ({str(e)[:120]}).")
+
 
 tabs = st.tabs([":material/monitoring: Resumen de la red", ":material/travel_explore: Explorador de actores",
                 ":material/category: Roles y comunidades", ":material/handshake: Recomendador",
@@ -555,6 +664,7 @@ with tabs[3]:
             st.info("No hay suficientes candidatos estructurales con este método: la lista se completa con los inversionistas más centrales.")
         st.dataframe(tabla_r.style.format({"Puntaje": "{:.4f}"}, na_rep="—"), hide_index=True, width="stretch")
         st.caption("Top 5 precalculado en el notebook (data/recomendaciones.csv), excluyendo a quienes ya coinvierten con él.")
+        analista_ui([n0], tabla_r.set_index("#"), METODO_ES[metodo], "lista del inversionista", frio, "inv")
 
     else:
         st.markdown("Elige los inversionistas que tu startup ya tiene (o con los que está conversando). El recomendador los trata como "
@@ -631,6 +741,7 @@ with tabs[3]:
             st.caption(f"Tu startup queda en la comunidad {com_s} (la más común entre tus inversionistas). Las sugerencias dentro de la comunidad "
                        "cierran triángulos; los puentes abren otros ecosistemas. En la prueba offline, las listas dentro de la comunidad acertaron "
                        "el 24,9% de las co-inversiones reales, frente a 10,8% de los puentes y 7,8% de los populares.")
+            analista_ui(S, out_r, METODO_ES[metodo2], variante, frio, "startup")
 
 
 # =====================================================================

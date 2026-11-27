@@ -4,7 +4,7 @@
 Ariel Ignacio Linero Torres · Lucas Ignacio Hermosilla Díaz · Rodolfo Enrique Hidalgo Memmel
 Docente: Danilo Gómez Correa
 
-**Dashboard publicado:** _pegar aquí el link de Streamlit Community Cloud_
+**Dashboard publicado:** [red-capital-riesgo-grupo6.streamlit.app](https://red-capital-riesgo-grupo6.streamlit.app/)
 
 ---
 
@@ -41,6 +41,7 @@ Docente: Danilo Gómez Correa
 ├── README.md
 ├── requirements.txt
 ├── app.py                              ← dashboard de Streamlit (6 módulos)
+├── analista.py                         ← analista IA (Gemini): contexto, modelos de respaldo y verificación de honestidad
 ├── .streamlit/config.toml              ← colores de la app
 ├── Examen_Grupo_6.ipynb                ← notebook completo (secciones 0 a 10), ejecutado
 ├── red_coinversion_interactiva.html    ← red interactiva con física (PyVis), abre sin Python
@@ -61,9 +62,17 @@ Docente: Danilo Gómez Correa
 1. **Resumen de la red:** indicadores, comparación con Erdős–Rényi, tres formas de poder y comunidades.
 2. **Explorador de actores:** grafo interactivo con color por comunidad, rol, región o sector y tamaño por la centralidad elegida; tabla ordenable con descarga en CSV y buscador con red del ego.
 3. **Roles y comunidades:** mapa ACP por rol, centroides, tabla rol × comunidad y outliers de DBSCAN.
-4. **Recomendador:** recomendaciones para un inversionista de la red o para una startup que arma su propio conjunto de inversionistas; selector de método, motivo, puntaje, comunidad de destino y aviso de respaldo de populares (arranque en frío).
+4. **Recomendador:** recomendaciones para un inversionista de la red o para una startup que arma su propio conjunto de inversionistas; selector de método, motivo, puntaje, comunidad de destino y aviso de respaldo de populares (arranque en frío). Incluye el **Analista IA** (ver abajo).
 5. **Evaluación:** HitRate@N, AUC, cobertura, novedad y la prueba del hallazgo de Liang y Yuan.
 6. **Simulador what-if:** estrategia y porcentaje de inversionistas removidos, con la curva resultante.
+
+## Analista IA (Gemini)
+
+**Regla de oro: la red recomienda; el analista solo explica.** El recomendador estructural genera la lista y su orden. El analista (Gemini) recibe un contexto estructurado con esa lista (posición, país, rol, comunidad, tipo de vínculo, puntaje y motivo), los caminos más cortos desde los inversionistas de la startup hasta los hubs de Silicon Valley, los principales puentes de la red y la evidencia de la evaluación y del what-if, y redacta un **plan de acercamiento** (diagnóstico, a quién contactar primero, ruta hacia el núcleo, riesgos y próximo paso). El fundador también puede hacerle preguntas sobre esa recomendación.
+
+- **Verificación de honestidad automática:** cada respuesta se revisa para que no nombre inversionistas fuera del contexto y para que cada `#k Nombre` corresponda a la posición real de la lista.
+- **Modelos de respaldo:** se prueban en orden `gemini-flash-lite-latest`, `gemini-flash-latest` y `gemini-2.5-flash`; se muestran el modelo usado, la latencia y los tokens.
+- **Sin llave, la app funciona igual:** el módulo solo muestra un aviso.
 
 ## Cómo ejecutar
 
@@ -76,8 +85,10 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-**Publicar en Streamlit Community Cloud:** *Create app* → elegir este repositorio, rama `main` y archivo `app.py` → en *Advanced settings* elegir **Python 3.12** → *Deploy*.
+Para activar el analista en local, crear `.streamlit/secrets.toml` con `GEMINI_API_KEY = "..."` (está en `.gitignore`, nunca se sube al repositorio).
+
+**Publicar en Streamlit Community Cloud:** *Create app* → elegir este repositorio, rama `main` y archivo `app.py` → en *Advanced settings* elegir **Python 3.12** → *Deploy*. La llave del analista se configura en *Settings → Secrets* como `GEMINI_API_KEY = "..."`.
 
 ## Uso de inteligencia artificial
 
-Se usó Claude (Anthropic) como apoyo para programar el notebook y el dashboard, buscar trabajos similares y redactar textos. Todas las decisiones de construcción de la red, la pregunta y la interpretación fueron revisadas por el grupo.
+Se usó Claude (Anthropic) como apoyo para programar el notebook y el dashboard, buscar trabajos similares y redactar textos. Dentro del producto, el analista usa Gemini (Google). Todas las decisiones de construcción de la red, la pregunta y la interpretación fueron revisadas por el grupo.
