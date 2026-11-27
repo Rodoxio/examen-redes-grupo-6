@@ -36,11 +36,30 @@ class Analista:
         # Sin reintentos automaticos: con cuota gratuita un error 429 podia esperar minutos
         self.cliente = genai.Client(api_key=api_key, http_options=types.HttpOptions(
             timeout=45_000, retry_options=types.HttpRetryOptions(attempts=1)))
-        self.modelos = modelos or MODELOS_POR_DEFECTO
+        # Google retira y renombra modelos seguido: se le pregunta cuales estan disponibles para esta llave
+        self.modelos = modelos or (self._modelos_disponibles() + MODELOS_POR_DEFECTO)
+        self.modelos = list(dict.fromkeys(self.modelos))       # sin repetidos, conservando el orden
+
+    def _modelos_disponibles(self):
+        try:
+            nombres = []
+            for m in self.cliente.models.list():
+                nombre = (m.name or "").replace("models/", "")
+                acciones = getattr(m, "supported_actions", None) or []
+                if "flash" not in nombre or (acciones and "generateContent" not in acciones):
+                    continue
+                if any(x in nombre for x in ("image", "tts", "audio", "live", "embedding", "thinking-exp", "native")):
+                    continue
+                nombres.append(nombre)
+            # Primero los lite (mas rapidos y con mas cuota), luego los estables y al final los preview
+            orden = lambda n: ("lite" not in n, "preview" in n or "exp" in n, "latest" not in n, n)
+            return sorted(nombres, key=orden)[:6]
+        except Exception:
+            return []
 
     def _llamar(self, sistema, pedido, temperatura=0.2):
         from google.genai import types
-        ultimo_error, inicio = None, time.time()
+        errores, inicio = [], time.time()
         for modelo in self.modelos:
             for extra in ({"thinking_config": types.ThinkingConfig(thinking_level="low")}, {}):
                 try:
@@ -48,15 +67,15 @@ class Analista:
                         model=modelo, contents=pedido,
                         config=types.GenerateContentConfig(system_instruction=sistema, temperature=temperatura, **extra))
                 except Exception as e:
-                    ultimo_error = e
                     if extra and "think" in str(e).lower():
                         continue          # el modelo no admite razonamiento: reintenta sin el
+                    errores.append(f"{modelo}: {str(e)[:70]}")
                     break                 # cuota agotada o modelo inexistente: siguiente modelo
                 uso = r.usage_metadata
                 return {"texto": r.text or "", "modelo": modelo, "latencia_s": round(time.time() - inicio, 2),
                         "tokens_entrada": getattr(uso, "prompt_token_count", 0) or 0,
                         "tokens_salida": (getattr(uso, "candidates_token_count", 0) or 0) + (getattr(uso, "thoughts_token_count", 0) or 0)}
-        raise RuntimeError(f"Ningún modelo respondió: {ultimo_error}")
+        raise RuntimeError("Ningún modelo respondió. " + " | ".join(errores[:4]))
 
     @staticmethod
     def _bloque(contexto):
